@@ -1,0 +1,26 @@
+{
+  "name": "code-buddy-bridge",
+  "displayName": "Code Buddy",
+  "description": "Sends code and diagnostics to your local Code Buddy",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": { "vscode": "^1.80.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [{ "command": "codeBuddy.help", "title": "Code Buddy: help me with this" }],
+    "keybindings": [{ "command": "codeBuddy.help", "key": "ctrl+alt+b" }],
+    "menus": { "editor/context": [{ "command": "codeBuddy.help" }] },
+    "configuration": {
+      "title": "Code Buddy",
+      "properties": {
+        "codeBuddy.autoOnErrors": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically ask the buddy when you save a file that has errors"
+        }
+      }
+    }
+  }
+}
