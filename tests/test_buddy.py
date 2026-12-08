@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 os.environ["CODEBUDDY_HOME"] = tempfile.mkdtemp()
-from buddy import bridge, chatview, config, llm, prompts, screen  # noqa: E402
+from buddy import bridge, chatview, config, highlight, llm, ollama, prompts, screen  # noqa: E402
 from buddy.watcher import Watcher  # noqa: E402
 
 
@@ -118,6 +118,25 @@ class Tests(unittest.TestCase):
     def test_code_blocks(self):
         parts = chatview.blocks("Try:\n```python\nx = 1\n```\nDone")
         self.assertEqual([code for code, _ in parts], [False, True, False])
+
+    def test_highlight(self):
+        code = 'x = "# not a comment"  # real\nurl = "http://a"\nreturn 42'
+        parts = list(highlight.tokens(code))
+        self.assertEqual("".join(text for text, _ in parts), code)
+        self.assertEqual([t for t, kind in parts if kind == "comment"], ["# real"])
+        self.assertIn(("return", "keyword"), parts)
+
+    def test_ollama_advice(self):
+        cfg = dict(config.DEFAULTS)
+        original = ollama.find
+        try:
+            ollama.find = lambda: None
+            self.assertEqual(ollama.advice(cfg)[2], "get")
+            ollama.find = lambda: "ollama"
+            self.assertEqual(ollama.advice(cfg)[2], "start")
+            self.assertIsNone(ollama.advice(dict(cfg, ollama_url="http://192.168.1.5:11434"))[2])
+        finally:
+            ollama.find = original
 
     def test_png(self):
         data = screen.png(2, 1, bytes([1, 2, 3, 0, 4, 5, 6, 0]))

@@ -9,7 +9,9 @@ No account, no cloud required, no Python packages.</p>
 
 ## Features
 - **Floats on top** of your work. Drag it across monitors, or shrink it to the **CB** bubble.
-- **Chat** about your code, with follow-up questions and one-click copy for code.
+- **Chat** about your code, with follow-up questions, syntax colours and one-click copy.
+- **Quick actions**: copy code, then press Explain, Find bugs or Improve.
+- **Ctrl+Alt+Space** shows or hides it from anywhere; **Esc** shrinks it. It remembers its spot.
 - **Hints or Solution**: learn by solving it yourself, or just get the fix.
 - **Looks along**: watches a project folder, your screen (opt-in), or VS Code.
 - **Your models**: Ollama on this PC or another one, or any OpenAI-compatible API.
@@ -22,7 +24,8 @@ You need [Python 3.10+](https://www.python.org/downloads/) (keep "tcl/tk" enable
 
 1. Download or clone this repository.
 2. Double-click `start.bat` (or run `python -m buddy`).
-3. Click **Models**, pick one, **Download**, then **Use model**.
+3. If Ollama is missing or not running, Code Buddy shows a button to get or start it.
+4. Click **Models** and press **Download** on a card. It becomes active when finished.
 
 | Your VRAM | Try |
 |---|---|

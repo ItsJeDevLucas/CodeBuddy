@@ -18,6 +18,7 @@ DEFAULTS = {
     "screen_interval": 45,
     "bridge_port": 8765,
     "token": "",
+    "geometry": "",               # remembered window size and position
 }
 
 

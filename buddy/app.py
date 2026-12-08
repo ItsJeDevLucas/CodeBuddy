@@ -1,17 +1,19 @@
 """The floating Code Buddy."""
 import base64
 import queue
+import re
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox
 
-from . import bridge, config, dialogs, llm, prompts, screen
+from . import bridge, config, dialogs, llm, ollama, prompts, screen, winapi
 from . import theme as t
 from .chatview import ChatView
 from .watcher import Watcher
 
-BUBBLE = 64
+BUBBLE = 64  # at 100% display scaling
 
 
 def run_bg(fn):
@@ -21,6 +23,9 @@ def run_bg(fn):
 class App:
     def __init__(self, root):
         self.root = root
+        t.init(root)
+        self.recheck_job = None
+        self.bubble_size = t.px(BUBBLE)
         self.cfg = config.load()
         self.events = queue.Queue()   # threads talk to the UI only through this
         self.history = []
@@ -47,6 +52,8 @@ class App:
             self.set_status(f"Editor link not started (already running?): {exc}")
         self.root.after(30, self.pump)
         self.root.after(2000, self.poll_files)
+        winapi.global_hotkey(lambda: self.events.put(("hotkey", None)))
+        self.check_connection()
 
     # ---------- layout ----------
     def build(self):
@@ -55,27 +62,31 @@ class App:
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         root.configure(bg=t.LINE)
-        x = root.winfo_screenwidth() - 450
-        root.geometry(f"420x560+{max(0, x)}+60")
+        root.geometry(self.start_geometry())
         body = tk.Frame(root, bg=t.BG)
         body.pack(fill="both", expand=True, padx=1, pady=1)
+        tk.Frame(body, bg=t.RED, height=2).pack(fill="x")
 
         head = tk.Frame(body, bg=t.PANEL)
         head.pack(fill="x")
-        mark = tk.Canvas(head, width=34, height=34, bg=t.PANEL, highlightthickness=0, cursor="hand2")
-        t.logo(mark, 34)
-        mark.pack(side="left", padx=8, pady=6)
+        mark = tk.Canvas(head, width=t.px(38), height=t.px(38), bg=t.PANEL, highlightthickness=0, cursor="hand2")
+        t.logo(mark, t.px(38))
+        mark.pack(side="left", padx=(12, 10), pady=10)
         mark.bind("<Button-1>", lambda e: self.collapse())
         titles = tk.Frame(head, bg=t.PANEL)
         titles.pack(side="left")
         name = tk.Label(titles, text="Code Buddy", bg=t.PANEL, fg=t.TEXT, font=(t.UI, 10, "bold"))
         name.pack(anchor="w")
-        self.model_label = tk.Label(titles, text=self.cfg["model"], bg=t.PANEL, fg=t.MUTED, font=(t.UI, 8))
-        self.model_label.pack(anchor="w")
+        info = tk.Frame(titles, bg=t.PANEL)
+        info.pack(anchor="w")
+        self.dot = tk.Label(info, text="●", bg=t.PANEL, fg=t.MUTED, font=(t.UI, 7), padx=0)
+        self.dot.pack(side="left")
+        self.model_label = tk.Label(info, text=self.cfg["model"], bg=t.PANEL, fg=t.MUTED, font=(t.UI, 8))
+        self.model_label.pack(side="left")
         for text, command in [("✕", self.quit), ("—", self.collapse), ("⚙", lambda: dialogs.settings(self)),
                               ("Models", self.open_library)]:
-            t.Button(head, text, command).pack(side="right", padx=(0, 2))
-        for widget in (head, titles, name, self.model_label):
+            t.Button(head, text, command, bg=t.PANEL, padx=9).pack(side="right", padx=(0, 4))
+        for widget in (head, titles, name, info, self.dot, self.model_label):
             self.draggable(widget, root)
 
         tools = tk.Frame(body, bg=t.BG)
@@ -99,9 +110,15 @@ class App:
         self.status = tk.Label(foot, text="", bg=t.BG, fg=t.MUTED, font=(t.UI, 8), anchor="w")
         self.status.pack(side="left", fill="x", expand=True)
 
-        composer = tk.Frame(body, bg=t.CODE, highlightthickness=1, highlightbackground=t.LINE)
+        composer = tk.Frame(body, bg=t.CODE, highlightthickness=1, highlightbackground=t.LINE,
+                            highlightcolor=t.RED)
         composer.pack(side="bottom", fill="x", padx=10, pady=4)
-        self.send_button = t.Button(composer, "Send", self.send_or_stop, bg=t.RED, hover="#e02e3a")
+        actions = tk.Frame(body, bg=t.BG)
+        actions.pack(side="bottom", fill="x", padx=10)
+        for action in prompts.ACTIONS:
+            t.Button(actions, action, lambda a=action: self.quick_action(a), fg=t.MUTED,
+                     font=(t.UI, 8)).pack(side="left", padx=(0, 4))
+        self.send_button = t.Button(composer, "Send", self.send_or_stop, bg=t.RED, hover=t.RED_HOVER)
         self.send_button.pack(side="right", anchor="s", padx=6, pady=6)
         self.input = tk.Text(composer, height=3, width=1, bg=t.CODE, fg=t.TEXT, insertbackground=t.TEXT,
                              relief="flat", wrap="word", font=(t.UI, 10), padx=8, pady=6,
@@ -109,6 +126,9 @@ class App:
         self.input.pack(side="left", fill="x", expand=True)
         self.input.bind("<Return>", self.on_return)
         self.input.bind("<Button-1>", lambda e: self.input.focus_force())
+        self.input.bind("<FocusIn>", lambda e: composer.config(highlightbackground=t.RED))
+        self.input.bind("<FocusOut>", lambda e: composer.config(highlightbackground=t.LINE))
+        root.bind("<Escape>", lambda e: self.collapse())
 
         self.chat = ChatView(body)
         self.chat.pack(fill="both", expand=True, pady=(4, 0))
@@ -116,6 +136,85 @@ class App:
         self.paint_toggles()
         root.update_idletasks()
         screen.hide_from_capture(root.winfo_id())
+        winapi.round_corners(root.winfo_id())
+
+    def start_geometry(self):
+        """Last size and position, as long as it is still on a connected monitor."""
+        left, top, right, bottom = winapi.desktop_bounds(self.root)
+        match = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", self.cfg["geometry"])
+        if match:
+            width, height, x, y = map(int, match.groups())
+            if left - width + 80 < x < right - 80 and top <= y < bottom - 60:
+                return f"{max(t.px(380), width)}x{max(t.px(420), height)}+{x}+{y}"
+        return f"{t.px(440)}x{t.px(640)}+{max(0, self.root.winfo_screenwidth() - t.px(470))}+{t.px(50)}"
+
+    def check_connection(self):
+        """Green dot: server reachable and model available. Red: not."""
+        cfg = dict(self.cfg)
+
+        def work():
+            try:
+                names = llm.list_models(cfg)
+                if cfg["model"] in names or f"{cfg['model']}:latest" in names:
+                    result = None
+                else:
+                    result = (f"The model {cfg['model']} is not on your server yet.", "Choose a model", "library")
+            except llm.LLMError:
+                result = ollama.advice(cfg)
+            self.events.put(("connection", result))
+        run_bg(work)
+
+    def on_connection(self, problem):
+        if self.recheck_job:
+            self.root.after_cancel(self.recheck_job)
+            self.recheck_job = None
+        self.dot.config(fg=t.RED if problem else t.GREEN)
+        if problem:
+            message, button, action = problem
+            self.chat.set_notice(message, button, lambda: self.fix_server(action))
+            self.recheck_job = self.root.after(4000, self.check_connection)
+        else:
+            self.chat.set_notice()
+        if not self.busy:
+            ready = "Ready · Ctrl+Alt+Space shows or hides me" if winapi.WINDOWS else "Ready"
+            self.set_status(problem[0] if problem else ready)
+
+    def fix_server(self, action):
+        if action == "library":
+            self.open_library()
+        elif action == "get":
+            webbrowser.open(ollama.DOWNLOAD_URL)
+            self.set_status("Install Ollama; I will notice when it is ready.")
+        elif action == "start":
+            try:
+                ollama.start(ollama.find())
+                self.set_status("Starting Ollama…")
+            except (OSError, TypeError) as exc:
+                self.set_status(f"Could not start Ollama: {exc}")
+            self.root.after(2000, self.check_connection)
+
+    def on_hotkey(self, _):
+        if self.collapsed():
+            self.expand()
+            self.input.focus_force()
+        else:
+            self.collapse()
+
+    def quick_action(self, action):
+        """Run an action on whatever is in the input box, or else on the clipboard."""
+        code = self.input.get("1.0", "end").strip()
+        if code:
+            self.input.delete("1.0", "end")
+        else:
+            try:
+                code = self.root.clipboard_get().strip()
+            except tk.TclError:
+                code = ""
+        if not code:
+            self.set_status("Copy some code first, then press the button.")
+            return
+        lines = code.count("\n") + 1
+        self.add_question(prompts.for_action(action, code), f"{action} · {lines} line{'s' if lines > 1 else ''}")
 
     def build_bubble(self):
         bubble = self.bubble = tk.Toplevel(self.root)
@@ -125,10 +224,10 @@ class App:
         bubble.configure(bg=t.KEY)
         if sys.platform == "win32":
             bubble.attributes("-transparentcolor", t.KEY)
-        self.badge = tk.Canvas(bubble, width=BUBBLE, height=BUBBLE, bg=t.KEY, highlightthickness=0,
+        self.badge = tk.Canvas(bubble, width=self.bubble_size, height=self.bubble_size, bg=t.KEY, highlightthickness=0,
                                cursor="hand2")
         self.badge.pack()
-        t.logo(self.badge, BUBBLE)
+        t.logo(self.badge, self.bubble_size)
         self.draggable(self.badge, bubble, on_click=self.expand)
         menu = tk.Menu(bubble, tearoff=0)
         menu.add_command(label="Open", command=self.expand)
@@ -159,22 +258,22 @@ class App:
         widget.bind("<ButtonRelease-1>", release)
 
     def resize(self, e):
-        width = max(360, e.x_root - self.root.winfo_rootx())
-        height = max(380, e.y_root - self.root.winfo_rooty())
+        width = max(t.px(380), e.x_root - self.root.winfo_rootx())
+        height = max(t.px(420), e.y_root - self.root.winfo_rooty())
         self.root.geometry(f"{width}x{height}")
 
     def collapse(self):
-        x = self.root.winfo_x() + self.root.winfo_width() - BUBBLE
+        x = self.root.winfo_x() + self.root.winfo_width() - self.bubble_size
         self.bubble.geometry(f"+{x}+{self.root.winfo_y()}")
         self.root.withdraw()
         self.bubble.deiconify()
         self.bubble.lift()
 
     def expand(self):
-        x = self.bubble.winfo_x() - self.root.winfo_width() + BUBBLE
+        x = self.bubble.winfo_x() - self.root.winfo_width() + self.bubble_size
         self.root.geometry(f"+{x}+{self.bubble.winfo_y()}")
         self.bubble.withdraw()
-        t.logo(self.badge, BUBBLE)
+        t.logo(self.badge, self.bubble_size)
         self.root.deiconify()
         self.root.overrideredirect(True)
         self.root.lift()
@@ -183,6 +282,9 @@ class App:
         return self.root.state() == "withdrawn"
 
     def quit(self):
+        if not self.collapsed():
+            self.cfg["geometry"] = self.root.winfo_geometry()
+            config.save(self.cfg)
         self.closing = True
         self.generation += 1
         if self.server:
@@ -195,6 +297,8 @@ class App:
         config.save(self.cfg)
         self.model_label.config(text=self.cfg["model"])
         self.apply_watchers()
+        if {"model", "backend", "ollama_url", "openai_url", "api_key"} & values.keys():
+            self.check_connection()
 
     def open_library(self):
         if self.library and self.library.alive():
@@ -205,7 +309,7 @@ class App:
 
     def paint_toggles(self):
         def paint(button, on):
-            button.paint(t.RED if on else t.PANEL, "#e02e3a" if on else t.LINE)
+            button.paint(t.RED if on else t.CARD, t.RED_HOVER if on else t.LINE, t.TEXT if on else t.MUTED)
 
         paint(self.hint_button, self.cfg["mode"] == "hints")
         paint(self.solve_button, self.cfg["mode"] == "solution")
@@ -343,7 +447,7 @@ class App:
             # keep history in question/answer pairs
             self.history.append({"role": "assistant", "content": (self.answer + "\n(stopped)").strip()})
             self.chat.render(self.history)
-        self.send_button.config(text="Send")
+        self.send_button.label("Send")
         self.set_status("")
 
     def generate(self, image=None):
@@ -359,7 +463,7 @@ class App:
         else:
             source = self.history
             self.chat.render(self.history, streaming="")
-            self.send_button.config(text="Stop")
+            self.send_button.label("Stop")
         messages = [{"role": m["role"], "content": m["content"]}
                     for m in prompts.build_messages(cfg["mode"], source)]
         self.set_status("Looking at your screen…" if image else f"{cfg['model']} is thinking…")
@@ -400,7 +504,7 @@ class App:
         if generation != self.generation:
             return
         quiet, self.busy, self.quiet = self.quiet, False, False
-        self.send_button.config(text="Send")
+        self.send_button.label("Send")
         self.set_status(error[:90] if error else "")
         if quiet:
             if error or not self.answer.strip() or "NO CODE" in self.answer.upper()[:30]:
@@ -415,7 +519,7 @@ class App:
             error = error or "The model returned an empty reply."
         self.chat.render(self.history, error=error)
         if self.collapsed():
-            t.logo(self.badge, BUBBLE, ring=t.RED)
+            t.logo(self.badge, self.bubble_size, ring=t.RED)
 
     def on_file(self, result):
         self.polling = False

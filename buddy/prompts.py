@@ -74,6 +74,17 @@ def for_editor(data):
     return "\n\n".join(parts)
 
 
+ACTIONS = {
+    "Explain": "Explain what this code does, briefly and step by step.",
+    "Find bugs": "Look for bugs and edge cases in this code.",
+    "Improve": "Suggest the most valuable improvements to this code.",
+}
+
+
+def for_action(name, code):
+    return f"{ACTIONS[name]}\n\n```\n{clip(code)}\n```"
+
+
 SCREEN = (
     "This is a screenshot of my monitor. If you see code or an error message, help with it. "
     "If you see no code, reply with exactly: NO CODE"
